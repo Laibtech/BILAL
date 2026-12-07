@@ -1,5 +1,5 @@
 import crypto from "node:crypto";
-import type { PoolConnection, RowDataPacket } from "mysql2/promise";
+import type { SupabaseClient } from "@supabase/supabase-js";
 import {
   achievements as defaultAchievements,
   contactDetails as defaultContactDetails,
@@ -11,8 +11,12 @@ import {
   skillGroups as defaultSkillGroups,
   workingProcess as defaultWorkingProcess,
 } from "@/data/portfolio";
-import { ensureDbSchema, getDbConfig, getDbPool } from "@/lib/db";
 import { createDefaultCmsContent } from "@/lib/cms-defaults";
+import {
+  createSupabaseAdminClient,
+  createSupabasePublicClient,
+} from "@/lib/supabase/admin";
+import { getSupabaseConfig } from "@/lib/supabase/config";
 import type {
   ActivityLogEntry,
   AnalyticsSummary,
@@ -29,14 +33,11 @@ import type {
 } from "@/lib/portfolio-types";
 import { WHATSAPP_NUMBER } from "@/lib/whatsapp";
 
-const SEED_VERSION = 3;
-
 interface MemoryStore {
   portfolio?: PortfolioData;
   inquiries?: InquiryRecord[];
   activity?: ActivityLogEntry[];
-  dbSeedPromise?: Promise<void>;
-  dbSeedVersion?: number;
+  seedPromise?: Promise<void>;
 }
 
 const globalForStore = globalThis as typeof globalThis & {
@@ -143,8 +144,8 @@ export function createDefaultSeoSettings(): SeoSettings {
         label: "Skills & Tools",
         title: "Skills & Tools",
         description:
-          "Toolkit spanning Helium 10, Jungle Scout, Seller Central, Brand Analytics, Cypress, Postman, JMeter, Katalon, and MySQL.",
-        keywords: "Helium 10, Seller Central, Cypress, Postman, JMeter, MySQL QA Tools",
+          "Toolkit spanning Helium 10, Jungle Scout, Seller Central, Brand Analytics, Cypress, Postman, JMeter, Katalon, and PostgreSQL.",
+        keywords: "Helium 10, Seller Central, Cypress, Postman, JMeter, QA Tools",
         noIndex: false,
       },
       {
@@ -269,313 +270,278 @@ export function createDefaultPortfolioData(): PortfolioData {
   };
 }
 
-function createInitialActivity(): ActivityLogEntry[] {
-  return [];
+function getReadClient(): SupabaseClient | null {
+  return createSupabaseAdminClient() || createSupabasePublicClient();
 }
 
-async function writePortfolioTransaction(
-  conn: PoolConnection,
+async function writePortfolioToSupabase(
+  supabase: SupabaseClient,
   data: PortfolioData,
 ): Promise<void> {
-  const now = new Date(data.updatedAt || new Date().toISOString());
+  const now = new Date(data.updatedAt || new Date().toISOString()).toISOString();
 
-  await conn.query(
-    `INSERT INTO site_profile (
-      id, full_name, role_title, availability, bio,
-      email, phone, phone_href, whatsapp_number, linkedin, linkedin_label, location, updated_at
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      full_name = VALUES(full_name),
-      role_title = VALUES(role_title),
-      availability = VALUES(availability),
-      bio = VALUES(bio),
-      email = VALUES(email),
-      phone = VALUES(phone),
-      phone_href = VALUES(phone_href),
-      whatsapp_number = VALUES(whatsapp_number),
-      linkedin = VALUES(linkedin),
-      linkedin_label = VALUES(linkedin_label),
-      location = VALUES(location),
-      updated_at = VALUES(updated_at)`,
-    [
-      data.profile.fullName,
-      data.profile.roleTitle,
-      data.profile.availability,
-      data.profile.bio,
-      data.contactDetails.email,
-      data.contactDetails.phone,
-      data.contactDetails.phoneHref,
-      data.contactDetails.whatsappNumber,
-      data.contactDetails.linkedin,
-      data.contactDetails.linkedinLabel,
-      data.contactDetails.location,
-      now,
-    ],
+  const { error: profileErr } = await supabase.from("site_profile").upsert(
+    {
+      id: 1,
+      full_name: data.profile.fullName,
+      role_title: data.profile.roleTitle,
+      availability: data.profile.availability,
+      bio: data.profile.bio,
+      email: data.contactDetails.email,
+      phone: data.contactDetails.phone,
+      phone_href: data.contactDetails.phoneHref,
+      whatsapp_number: data.contactDetails.whatsappNumber,
+      linkedin: data.contactDetails.linkedin,
+      linkedin_label: data.contactDetails.linkedinLabel,
+      location: data.contactDetails.location,
+      updated_at: now,
+    },
+    { onConflict: "id" },
   );
+  if (profileErr) throw profileErr;
 
-  await conn.query(
-    `INSERT INTO education_details (
-      id, degree, institution, graduated, cgpa, location, summary, focus_areas_json, updated_at
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      degree = VALUES(degree),
-      institution = VALUES(institution),
-      graduated = VALUES(graduated),
-      cgpa = VALUES(cgpa),
-      location = VALUES(location),
-      summary = VALUES(summary),
-      focus_areas_json = VALUES(focus_areas_json),
-      updated_at = VALUES(updated_at)`,
-    [
-      data.educationDetails.degree,
-      data.educationDetails.institution,
-      data.educationDetails.graduated,
-      data.educationDetails.cgpa,
-      data.educationDetails.location,
-      data.educationDetails.summary,
-      JSON.stringify(data.educationDetails.focusAreas),
-      now,
-    ],
+  const { error: eduErr } = await supabase.from("education_details").upsert(
+    {
+      id: 1,
+      degree: data.educationDetails.degree,
+      institution: data.educationDetails.institution,
+      graduated: data.educationDetails.graduated,
+      cgpa: data.educationDetails.cgpa,
+      location: data.educationDetails.location,
+      summary: data.educationDetails.summary,
+      focus_areas_json: data.educationDetails.focusAreas,
+      updated_at: now,
+    },
+    { onConflict: "id" },
   );
+  if (eduErr) throw eduErr;
 
-  await conn.query("DELETE FROM achievements");
-  for (let i = 0; i < data.achievements.length; i++) {
-    const item = data.achievements[i];
-    await conn.query(
-      `INSERT INTO achievements (id, sort_order, display, label, metric_value, suffix)
-       VALUES (?, ?, ?, ?, ?, ?)`,
-      [item.id || `ach-${i + 1}`, i, item.display, item.label, item.value, item.suffix],
+  const { error: delAchErr } = await supabase
+    .from("achievements")
+    .delete()
+    .neq("id", "");
+  if (delAchErr) throw delAchErr;
+  if (data.achievements.length > 0) {
+    const { error } = await supabase.from("achievements").insert(
+      data.achievements.map((item, i) => ({
+        id: item.id || `ach-${i + 1}`,
+        sort_order: i,
+        display: item.display,
+        label: item.label,
+        metric_value: item.value,
+        suffix: item.suffix,
+      })),
     );
+    if (error) throw error;
   }
 
-  await conn.query("DELETE FROM featured_work");
-  for (let i = 0; i < data.featuredWork.length; i++) {
-    const item = data.featuredWork[i];
-    await conn.query(
-      `INSERT INTO featured_work (
-        id, sort_order, number, category, title, summary, metric_label, metric_value,
-        highlights_json, tools_json, preview_type
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        item.id || `case-${i + 1}`,
-        i,
-        item.number,
-        item.category,
-        item.title,
-        item.summary,
-        item.metricLabel,
-        item.metricValue,
-        JSON.stringify(item.highlights),
-        JSON.stringify(item.tools),
-        item.previewType,
-      ],
+  const { error: delWorkErr } = await supabase
+    .from("featured_work")
+    .delete()
+    .neq("id", "");
+  if (delWorkErr) throw delWorkErr;
+  if (data.featuredWork.length > 0) {
+    const { error } = await supabase.from("featured_work").insert(
+      data.featuredWork.map((item, i) => ({
+        id: item.id || `case-${i + 1}`,
+        sort_order: i,
+        number: item.number,
+        category: item.category,
+        title: item.title,
+        summary: item.summary,
+        metric_label: item.metricLabel,
+        metric_value: item.metricValue,
+        highlights_json: item.highlights,
+        tools_json: item.tools,
+        preview_type: item.previewType,
+      })),
     );
+    if (error) throw error;
   }
 
-  await conn.query("DELETE FROM service_areas");
-  for (let i = 0; i < data.serviceAreas.length; i++) {
-    const item = data.serviceAreas[i];
-    await conn.query(
-      `INSERT INTO service_areas (sort_order, number, title, description, category)
-       VALUES (?, ?, ?, ?, ?)`,
-      [i, item.number, item.title, item.description, item.category],
+  const { error: delSvcErr } = await supabase
+    .from("service_areas")
+    .delete()
+    .gt("id", 0);
+  if (delSvcErr) throw delSvcErr;
+  if (data.serviceAreas.length > 0) {
+    const { error } = await supabase.from("service_areas").insert(
+      data.serviceAreas.map((item, i) => ({
+        sort_order: i,
+        number: item.number,
+        title: item.title,
+        description: item.description,
+        category: item.category,
+      })),
     );
+    if (error) throw error;
   }
 
-  await conn.query("DELETE FROM experience");
-  for (let i = 0; i < data.experience.length; i++) {
-    const item = data.experience[i];
-    await conn.query(
-      `INSERT INTO experience (id, sort_order, role, company, dates, type, description)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      [
-        item.id || `exp-${i + 1}`,
-        i,
-        item.role,
-        item.company,
-        item.dates,
-        item.type,
-        item.description,
-      ],
+  const { error: delExpErr } = await supabase
+    .from("experience")
+    .delete()
+    .neq("id", "");
+  if (delExpErr) throw delExpErr;
+  if (data.experience.length > 0) {
+    const { error } = await supabase.from("experience").insert(
+      data.experience.map((item, i) => ({
+        id: item.id || `exp-${i + 1}`,
+        sort_order: i,
+        role: item.role,
+        company: item.company,
+        dates: item.dates,
+        type: item.type,
+        description: item.description,
+      })),
     );
+    if (error) throw error;
   }
 
-  for (const key of ["ecommerce", "qa"] as const) {
-    const group = data.skillGroups[key];
-    await conn.query(
-      `INSERT INTO skill_groups (group_key, label, tools_json, skills_json)
-       VALUES (?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         label = VALUES(label),
-         tools_json = VALUES(tools_json),
-         skills_json = VALUES(skills_json)`,
-      [key, group.label, JSON.stringify(group.tools), JSON.stringify(group.skills)],
-    );
-  }
-
-  await conn.query(
-    `INSERT INTO portfolio_extras (section_key, payload_json, updated_at)
-     VALUES ('working_process', ?, ?), ('practice_principles', ?, ?), ('cms_content', ?, ?)
-     ON DUPLICATE KEY UPDATE
-       payload_json = VALUES(payload_json),
-       updated_at = VALUES(updated_at)`,
+  const { error: skillErr } = await supabase.from("skill_groups").upsert(
     [
-      JSON.stringify(data.workingProcess),
-      now,
-      JSON.stringify(data.practicePrinciples),
-      now,
-      JSON.stringify(data.cms),
-      now,
+      {
+        group_key: "ecommerce",
+        label: data.skillGroups.ecommerce.label,
+        tools_json: data.skillGroups.ecommerce.tools,
+        skills_json: data.skillGroups.ecommerce.skills,
+      },
+      {
+        group_key: "qa",
+        label: data.skillGroups.qa.label,
+        tools_json: data.skillGroups.qa.tools,
+        skills_json: data.skillGroups.qa.skills,
+      },
     ],
+    { onConflict: "group_key" },
   );
+  if (skillErr) throw skillErr;
 
-  await conn.query(
-    `INSERT INTO seo_settings (
-      id, site_url, site_name, default_title, title_template, default_description,
-      keywords_json, og_title, og_description, twitter_handle,
-      google_site_verification, bing_site_verification, allow_indexing, pages_json, updated_at
-    ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    ON DUPLICATE KEY UPDATE
-      site_url = VALUES(site_url),
-      site_name = VALUES(site_name),
-      default_title = VALUES(default_title),
-      title_template = VALUES(title_template),
-      default_description = VALUES(default_description),
-      keywords_json = VALUES(keywords_json),
-      og_title = VALUES(og_title),
-      og_description = VALUES(og_description),
-      twitter_handle = VALUES(twitter_handle),
-      google_site_verification = VALUES(google_site_verification),
-      bing_site_verification = VALUES(bing_site_verification),
-      allow_indexing = VALUES(allow_indexing),
-      pages_json = VALUES(pages_json),
-      updated_at = VALUES(updated_at)`,
+  const { error: extrasErr } = await supabase.from("portfolio_extras").upsert(
     [
-      data.seo.siteUrl,
-      data.seo.siteName,
-      data.seo.defaultTitle,
-      data.seo.titleTemplate,
-      data.seo.defaultDescription,
-      JSON.stringify(data.seo.keywords),
-      data.seo.ogTitle,
-      data.seo.ogDescription,
-      data.seo.twitterHandle,
-      data.seo.googleSiteVerification,
-      data.seo.bingSiteVerification,
-      data.seo.allowIndexing ? 1 : 0,
-      JSON.stringify(data.seo.pages),
-      now,
+      {
+        section_key: "working_process",
+        payload_json: data.workingProcess,
+        updated_at: now,
+      },
+      {
+        section_key: "practice_principles",
+        payload_json: data.practicePrinciples,
+        updated_at: now,
+      },
+      {
+        section_key: "cms_content",
+        payload_json: data.cms,
+        updated_at: now,
+      },
     ],
+    { onConflict: "section_key" },
   );
+  if (extrasErr) throw extrasErr;
+
+  const { error: seoErr } = await supabase.from("seo_settings").upsert(
+    {
+      id: 1,
+      site_url: data.seo.siteUrl,
+      site_name: data.seo.siteName,
+      default_title: data.seo.defaultTitle,
+      title_template: data.seo.titleTemplate,
+      default_description: data.seo.defaultDescription,
+      keywords_json: data.seo.keywords,
+      og_title: data.seo.ogTitle,
+      og_description: data.seo.ogDescription,
+      twitter_handle: data.seo.twitterHandle,
+      google_site_verification: data.seo.googleSiteVerification,
+      bing_site_verification: data.seo.bingSiteVerification,
+      allow_indexing: data.seo.allowIndexing,
+      pages_json: data.seo.pages,
+      updated_at: now,
+    },
+    { onConflict: "id" },
+  );
+  if (seoErr) throw seoErr;
 }
 
-async function ensureSeededInDb(): Promise<void> {
-  const mem = getMemoryStore();
-  if (!mem.dbSeedPromise || mem.dbSeedVersion !== SEED_VERSION) {
-    mem.dbSeedVersion = SEED_VERSION;
-    mem.dbSeedPromise = (async () => {
-      await ensureDbSchema();
-      const pool = getDbPool();
-      const [[profileRows], [seoRows]] = await Promise.all([
-        pool.query<RowDataPacket[]>(
-          "SELECT id FROM site_profile WHERE id = 1 LIMIT 1",
-        ),
-        pool.query<RowDataPacket[]>(
-          "SELECT id FROM seo_settings WHERE id = 1 LIMIT 1",
-        ),
-      ]);
+async function ensureSeededInSupabase(): Promise<void> {
+  const admin = createSupabaseAdminClient();
+  if (!admin) return;
 
-      if (profileRows.length === 0) {
+  const mem = getMemoryStore();
+  if (!mem.seedPromise) {
+    mem.seedPromise = (async () => {
+      const { data: profileRow, error } = await admin
+        .from("site_profile")
+        .select("id")
+        .eq("id", 1)
+        .maybeSingle();
+
+      if (error) throw error;
+      if (!profileRow) {
         const defaults = createDefaultPortfolioData();
-        const conn = await pool.getConnection();
-        try {
-          await conn.beginTransaction();
-          await writePortfolioTransaction(conn, defaults);
-          await conn.commit();
-        } catch (err) {
-          await conn.rollback();
-          throw err;
-        } finally {
-          conn.release();
-        }
-      } else if (seoRows.length === 0) {
-        const seo = createDefaultSeoSettings();
-        const now = new Date();
-        await pool.query(
-          `INSERT INTO seo_settings (
-            id, site_url, site_name, default_title, title_template, default_description,
-            keywords_json, og_title, og_description, twitter_handle,
-            google_site_verification, bing_site_verification, allow_indexing, pages_json, updated_at
-          ) VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            seo.siteUrl,
-            seo.siteName,
-            seo.defaultTitle,
-            seo.titleTemplate,
-            seo.defaultDescription,
-            JSON.stringify(seo.keywords),
-            seo.ogTitle,
-            seo.ogDescription,
-            seo.twitterHandle,
-            seo.googleSiteVerification,
-            seo.bingSiteVerification,
-            seo.allowIndexing ? 1 : 0,
-            JSON.stringify(seo.pages),
-            now,
-          ],
-        );
+        await writePortfolioToSupabase(admin, defaults);
       }
     })().catch((err) => {
-      mem.dbSeedPromise = undefined;
-      mem.dbSeedVersion = undefined;
+      mem.seedPromise = undefined;
       throw err;
     });
   }
-  return mem.dbSeedPromise;
+  return mem.seedPromise;
 }
 
 export async function getPortfolioData(): Promise<PortfolioData> {
   const mem = getMemoryStore();
   const defaults = createDefaultPortfolioData();
+  const supabase = getReadClient();
+  if (!supabase) {
+    return mem.portfolio ?? defaults;
+  }
 
   try {
-    await ensureSeededInDb();
-    const pool = getDbPool();
+    await ensureSeededInSupabase();
 
     const [
-      [profileRows],
-      [eduRows],
-      [achRows],
-      [workRows],
-      [serviceRows],
-      [expRows],
-      [skillRows],
-      [extraRows],
-      [seoRows],
+      profileRes,
+      eduRes,
+      achRes,
+      workRes,
+      svcRes,
+      expRes,
+      skillRes,
+      extrasRes,
+      seoRes,
     ] = await Promise.all([
-      pool.query<RowDataPacket[]>("SELECT * FROM site_profile WHERE id = 1 LIMIT 1"),
-      pool.query<RowDataPacket[]>("SELECT * FROM education_details WHERE id = 1 LIMIT 1"),
-      pool.query<RowDataPacket[]>("SELECT * FROM achievements ORDER BY sort_order ASC"),
-      pool.query<RowDataPacket[]>("SELECT * FROM featured_work ORDER BY sort_order ASC"),
-      pool.query<RowDataPacket[]>("SELECT * FROM service_areas ORDER BY sort_order ASC, id ASC"),
-      pool.query<RowDataPacket[]>("SELECT * FROM experience ORDER BY sort_order ASC"),
-      pool.query<RowDataPacket[]>("SELECT * FROM skill_groups"),
-      pool.query<RowDataPacket[]>("SELECT * FROM portfolio_extras"),
-      pool.query<RowDataPacket[]>("SELECT * FROM seo_settings WHERE id = 1 LIMIT 1"),
+      supabase.from("site_profile").select("*").eq("id", 1).maybeSingle(),
+      supabase.from("education_details").select("*").eq("id", 1).maybeSingle(),
+      supabase.from("achievements").select("*").order("sort_order", { ascending: true }),
+      supabase.from("featured_work").select("*").order("sort_order", { ascending: true }),
+      supabase
+        .from("service_areas")
+        .select("*")
+        .order("sort_order", { ascending: true })
+        .order("id", { ascending: true }),
+      supabase.from("experience").select("*").order("sort_order", { ascending: true }),
+      supabase.from("skill_groups").select("*"),
+      supabase.from("portfolio_extras").select("*"),
+      supabase.from("seo_settings").select("*").eq("id", 1).maybeSingle(),
     ]);
 
-    const pRow = profileRows[0];
-    const eRow = eduRows[0];
-    const sRow = seoRows[0];
+    const pRow = profileRes.data;
+    const eRow = eduRes.data;
+    const sRow = seoRes.data;
+    const achRows = achRes.data ?? [];
+    const workRows = workRes.data ?? [];
+    const serviceRows = svcRes.data ?? [];
+    const expRows = expRes.data ?? [];
+    const skillRows = skillRes.data ?? [];
+    const extraRows = extrasRes.data ?? [];
 
-    const skillMap = new Map<string, RowDataPacket>();
+    const skillMap = new Map<string, Record<string, unknown>>();
     for (const row of skillRows) {
-      skillMap.set(String(row.group_key), row);
+      skillMap.set(String(row.group_key), row as Record<string, unknown>);
     }
 
-    const extraMap = new Map<string, RowDataPacket>();
+    const extraMap = new Map<string, Record<string, unknown>>();
     for (const row of extraRows) {
-      extraMap.set(String(row.section_key), row);
+      extraMap.set(String(row.section_key), row as Record<string, unknown>);
     }
 
     const ecomRow = skillMap.get("ecommerce");
@@ -735,7 +701,7 @@ export async function getPortfolioData(): Promise<PortfolioData> {
     mem.portfolio = data;
     return data;
   } catch (err) {
-    console.error("MySQL getPortfolioData fallback:", err);
+    console.error("Supabase getPortfolioData fallback:", err);
     if (mem.portfolio) return mem.portfolio;
     mem.portfolio = defaults;
     return defaults;
@@ -753,20 +719,13 @@ export async function savePortfolioData(
   };
   mem.portfolio = payload;
 
+  const admin = createSupabaseAdminClient();
+  if (!admin) {
+    return { data: payload, persistedToDisk: false };
+  }
+
   try {
-    await ensureSeededInDb();
-    const pool = getDbPool();
-    const conn = await pool.getConnection();
-    try {
-      await conn.beginTransaction();
-      await writePortfolioTransaction(conn, payload);
-      await conn.commit();
-    } catch (err) {
-      await conn.rollback();
-      throw err;
-    } finally {
-      conn.release();
-    }
+    await writePortfolioToSupabase(admin, payload);
 
     if (activityMeta) {
       await appendActivity({
@@ -778,7 +737,7 @@ export async function savePortfolioData(
 
     return { data: payload, persistedToDisk: true };
   } catch (err) {
-    console.error("MySQL savePortfolioData fallback:", err);
+    console.error("Supabase savePortfolioData error:", err);
     return { data: payload, persistedToDisk: false };
   }
 }
@@ -793,20 +752,25 @@ export async function resetPortfolioData(): Promise<{
   await appendActivity({
     action: "Reset",
     section: "Portfolio Content",
-    detail: "Restored all MySQL portfolio tables to canonical defaults",
+    detail: "Restored all Supabase PostgreSQL portfolio tables to canonical defaults",
   });
   return res;
 }
 
 export async function getInquiries(): Promise<InquiryRecord[]> {
   const mem = getMemoryStore();
+  const admin = createSupabaseAdminClient();
+  if (!admin) return mem.inquiries ?? [];
+
   try {
-    await ensureSeededInDb();
-    const pool = getDbPool();
-    const [rows] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM inquiries ORDER BY created_at DESC",
-    );
-    const list: InquiryRecord[] = rows.map((row) => ({
+    const { data, error } = await admin
+      .from("inquiries")
+      .select("*")
+      .order("created_at", { ascending: false });
+
+    if (error) throw error;
+
+    const list: InquiryRecord[] = (data ?? []).map((row) => ({
       id: String(row.id),
       name: String(row.name),
       email: String(row.email),
@@ -816,17 +780,15 @@ export async function getInquiries(): Promise<InquiryRecord[]> {
       message: String(row.message),
       status: String(row.status) as InquiryStatus,
       notes: String(row.notes ?? ""),
-      source: (String(row.source) === "manual" ? "manual" : "contact_form"),
+      source: String(row.source) === "manual" ? "manual" : "contact_form",
       createdAt: toIsoString(row.created_at),
       updatedAt: toIsoString(row.updated_at),
     }));
     mem.inquiries = list;
     return list;
   } catch (err) {
-    console.error("MySQL getInquiries fallback:", err);
-    if (mem.inquiries) return mem.inquiries;
-    mem.inquiries = [];
-    return [];
+    console.error("Supabase getInquiries fallback:", err);
+    return mem.inquiries ?? [];
   }
 }
 
@@ -840,8 +802,7 @@ export async function createInquiry(input: {
   source?: "contact_form" | "manual";
   notes?: string;
 }): Promise<{ inquiry: InquiryRecord; persistedToDisk: boolean }> {
-  const nowDate = new Date();
-  const nowIso = nowDate.toISOString();
+  const nowIso = new Date().toISOString();
   const inquiry: InquiryRecord = {
     id: `inq-${crypto.randomUUID().slice(0, 8)}`,
     name: input.name.trim(),
@@ -860,28 +821,27 @@ export async function createInquiry(input: {
   const mem = getMemoryStore();
   mem.inquiries = [inquiry, ...(mem.inquiries ?? [])];
 
+  const admin = createSupabaseAdminClient();
+  if (!admin) {
+    return { inquiry, persistedToDisk: false };
+  }
+
   try {
-    await ensureSeededInDb();
-    const pool = getDbPool();
-    await pool.query(
-      `INSERT INTO inquiries (
-        id, name, email, phone, service, budget, message, status, notes, source, created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [
-        inquiry.id,
-        inquiry.name,
-        inquiry.email,
-        inquiry.phone,
-        inquiry.service,
-        inquiry.budget,
-        inquiry.message,
-        inquiry.status,
-        inquiry.notes,
-        inquiry.source,
-        nowDate,
-        nowDate,
-      ],
-    );
+    const { error } = await admin.from("inquiries").insert({
+      id: inquiry.id,
+      name: inquiry.name,
+      email: inquiry.email,
+      phone: inquiry.phone,
+      service: inquiry.service,
+      budget: inquiry.budget,
+      message: inquiry.message,
+      status: inquiry.status,
+      notes: inquiry.notes,
+      source: inquiry.source,
+      created_at: nowIso,
+      updated_at: nowIso,
+    });
+    if (error) throw error;
 
     await appendActivity({
       action: inquiry.source === "manual" ? "Logged" : "Received",
@@ -891,7 +851,7 @@ export async function createInquiry(input: {
 
     return { inquiry, persistedToDisk: true };
   } catch (err) {
-    console.error("MySQL createInquiry fallback:", err);
+    console.error("Supabase createInquiry error:", err);
     return { inquiry, persistedToDisk: false };
   }
 }
@@ -900,47 +860,49 @@ export async function updateInquiry(
   id: string,
   patch: { status?: InquiryStatus; notes?: string },
 ): Promise<{ inquiry: InquiryRecord | null; persistedToDisk: boolean }> {
+  const admin = createSupabaseAdminClient();
+  if (!admin) return { inquiry: null, persistedToDisk: false };
+
   try {
-    await ensureSeededInDb();
-    const pool = getDbPool();
-    const [rows] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM inquiries WHERE id = ? LIMIT 1",
-      [id],
-    );
-    if (rows.length === 0) {
-      return { inquiry: null, persistedToDisk: true };
-    }
+    const { data: existing, error: fetchErr } = await admin
+      .from("inquiries")
+      .select("*")
+      .eq("id", id)
+      .maybeSingle();
 
-    const row = rows[0];
-    const nextStatus = patch.status ?? (String(row.status) as InquiryStatus);
+    if (fetchErr) throw fetchErr;
+    if (!existing) return { inquiry: null, persistedToDisk: true };
+
+    const nextStatus = patch.status ?? (String(existing.status) as InquiryStatus);
     const nextNotes =
-      typeof patch.notes === "string" ? patch.notes : String(row.notes ?? "");
-    const nowDate = new Date();
+      typeof patch.notes === "string" ? patch.notes : String(existing.notes ?? "");
+    const nowIso = new Date().toISOString();
 
-    await pool.query(
-      "UPDATE inquiries SET status = ?, notes = ?, updated_at = ? WHERE id = ?",
-      [nextStatus, nextNotes, nowDate, id],
-    );
+    const { error: updateErr } = await admin
+      .from("inquiries")
+      .update({
+        status: nextStatus,
+        notes: nextNotes,
+        updated_at: nowIso,
+      })
+      .eq("id", id);
+
+    if (updateErr) throw updateErr;
 
     const updated: InquiryRecord = {
-      id: String(row.id),
-      name: String(row.name),
-      email: String(row.email),
-      phone: String(row.phone ?? ""),
-      service: String(row.service),
-      budget: String(row.budget ?? ""),
-      message: String(row.message),
+      id: String(existing.id),
+      name: String(existing.name),
+      email: String(existing.email),
+      phone: String(existing.phone ?? ""),
+      service: String(existing.service),
+      budget: String(existing.budget ?? ""),
+      message: String(existing.message),
       status: nextStatus,
       notes: nextNotes,
-      source: String(row.source) === "manual" ? "manual" : "contact_form",
-      createdAt: toIsoString(row.created_at),
-      updatedAt: nowDate.toISOString(),
+      source: String(existing.source) === "manual" ? "manual" : "contact_form",
+      createdAt: toIsoString(existing.created_at),
+      updatedAt: nowIso,
     };
-
-    const mem = getMemoryStore();
-    if (mem.inquiries) {
-      mem.inquiries = mem.inquiries.map((item) => (item.id === id ? updated : item));
-    }
 
     await appendActivity({
       action: "Updated",
@@ -950,7 +912,7 @@ export async function updateInquiry(
 
     return { inquiry: updated, persistedToDisk: true };
   } catch (err) {
-    console.error("MySQL updateInquiry fallback:", err);
+    console.error("Supabase updateInquiry error:", err);
     return { inquiry: null, persistedToDisk: false };
   }
 }
@@ -958,46 +920,50 @@ export async function updateInquiry(
 export async function deleteInquiry(
   id: string,
 ): Promise<{ deleted: boolean; persistedToDisk: boolean }> {
-  try {
-    await ensureSeededInDb();
-    const pool = getDbPool();
-    const [rows] = await pool.query<RowDataPacket[]>(
-      "SELECT name FROM inquiries WHERE id = ? LIMIT 1",
-      [id],
-    );
-    if (rows.length === 0) {
-      return { deleted: false, persistedToDisk: true };
-    }
-    const targetName = String(rows[0].name);
-    await pool.query("DELETE FROM inquiries WHERE id = ?", [id]);
+  const admin = createSupabaseAdminClient();
+  if (!admin) return { deleted: false, persistedToDisk: false };
 
-    const mem = getMemoryStore();
-    if (mem.inquiries) {
-      mem.inquiries = mem.inquiries.filter((item) => item.id !== id);
-    }
+  try {
+    const { data: existing, error: fetchErr } = await admin
+      .from("inquiries")
+      .select("name")
+      .eq("id", id)
+      .maybeSingle();
+
+    if (fetchErr) throw fetchErr;
+    if (!existing) return { deleted: false, persistedToDisk: true };
+
+    const { error: delErr } = await admin.from("inquiries").delete().eq("id", id);
+    if (delErr) throw delErr;
 
     await appendActivity({
       action: "Deleted",
       section: "Inquiries",
-      detail: `Removed inquiry from ${targetName}`,
+      detail: `Removed inquiry from ${String(existing.name)}`,
     });
 
     return { deleted: true, persistedToDisk: true };
   } catch (err) {
-    console.error("MySQL deleteInquiry fallback:", err);
+    console.error("Supabase deleteInquiry error:", err);
     return { deleted: false, persistedToDisk: false };
   }
 }
 
 export async function getActivityLog(): Promise<ActivityLogEntry[]> {
   const mem = getMemoryStore();
+  const admin = createSupabaseAdminClient();
+  if (!admin) return mem.activity ?? [];
+
   try {
-    await ensureSeededInDb();
-    const pool = getDbPool();
-    const [rows] = await pool.query<RowDataPacket[]>(
-      "SELECT * FROM activity_logs ORDER BY created_at DESC LIMIT 30",
-    );
-    const list: ActivityLogEntry[] = rows.map((row) => ({
+    const { data, error } = await admin
+      .from("activity_logs")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(30);
+
+    if (error) throw error;
+
+    const list: ActivityLogEntry[] = (data ?? []).map((row) => ({
       id: String(row.id),
       action: String(row.action),
       section: String(row.section),
@@ -1007,11 +973,8 @@ export async function getActivityLog(): Promise<ActivityLogEntry[]> {
     mem.activity = list;
     return list;
   } catch (err) {
-    console.error("MySQL getActivityLog fallback:", err);
-    if (mem.activity) return mem.activity;
-    const initial = createInitialActivity();
-    mem.activity = initial;
-    return initial;
+    console.error("Supabase getActivityLog fallback:", err);
+    return mem.activity ?? [];
   }
 }
 
@@ -1020,28 +983,31 @@ export async function appendActivity(entry: {
   section: string;
   detail: string;
 }): Promise<void> {
-  const nowDate = new Date();
+  const nowIso = new Date().toISOString();
   const nextEntry: ActivityLogEntry = {
     id: `act-${crypto.randomUUID().slice(0, 8)}`,
     action: entry.action,
     section: entry.section,
     detail: entry.detail,
-    timestamp: nowDate.toISOString(),
+    timestamp: nowIso,
   };
 
   const mem = getMemoryStore();
   mem.activity = [nextEntry, ...(mem.activity ?? [])].slice(0, 30);
 
+  const admin = createSupabaseAdminClient();
+  if (!admin) return;
+
   try {
-    await ensureDbSchema();
-    const pool = getDbPool();
-    await pool.query(
-      `INSERT INTO activity_logs (id, action, section, detail, created_at)
-       VALUES (?, ?, ?, ?, ?)`,
-      [nextEntry.id, nextEntry.action, nextEntry.section, nextEntry.detail, nowDate],
-    );
+    await admin.from("activity_logs").insert({
+      id: nextEntry.id,
+      action: nextEntry.action,
+      section: nextEntry.section,
+      detail: nextEntry.detail,
+      created_at: nowIso,
+    });
   } catch (err) {
-    console.error("MySQL appendActivity fallback:", err);
+    console.error("Supabase appendActivity error:", err);
   }
 }
 
@@ -1050,59 +1016,77 @@ export async function recordAnalyticsEvent(input: {
   path: string;
   referrer?: string;
 }): Promise<void> {
+  const admin = createSupabaseAdminClient() || createSupabasePublicClient();
+  if (!admin) return;
+
   try {
-    await ensureDbSchema();
-    const pool = getDbPool();
-    await pool.query(
-      `INSERT INTO analytics_events (event_type, path, referrer, created_at)
-       VALUES (?, ?, ?, ?)`,
-      [
-        input.eventType,
-        input.path.slice(0, 255),
-        (input.referrer ?? "").slice(0, 500),
-        new Date(),
-      ],
-    );
+    await admin.from("analytics_events").insert({
+      event_type: input.eventType,
+      path: input.path.slice(0, 255),
+      referrer: (input.referrer ?? "").slice(0, 500),
+      created_at: new Date().toISOString(),
+    });
   } catch (err) {
-    console.error("MySQL recordAnalyticsEvent error:", err);
+    console.error("Supabase recordAnalyticsEvent error:", err);
   }
 }
 
 export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
+  const admin = createSupabaseAdminClient();
+  if (!admin) {
+    return {
+      totalPageviews: 0,
+      todayPageviews: 0,
+      whatsappClicks: 0,
+      topPages: [],
+    };
+  }
+
   try {
-    await ensureDbSchema();
-    const pool = getDbPool();
-    const [[totals], [today], [wa], [topRows]] = await Promise.all([
-      pool.query<RowDataPacket[]>(
-        "SELECT COUNT(*) AS cnt FROM analytics_events WHERE event_type = 'pageview'",
-      ),
-      pool.query<RowDataPacket[]>(
-        "SELECT COUNT(*) AS cnt FROM analytics_events WHERE event_type = 'pageview' AND created_at >= CURDATE()",
-      ),
-      pool.query<RowDataPacket[]>(
-        "SELECT COUNT(*) AS cnt FROM analytics_events WHERE event_type = 'whatsapp_click'",
-      ),
-      pool.query<RowDataPacket[]>(
-        `SELECT path, COUNT(*) AS views
-         FROM analytics_events
-         WHERE event_type = 'pageview'
-         GROUP BY path
-         ORDER BY views DESC
-         LIMIT 6`,
-      ),
+    const startOfToday = new Date();
+    startOfToday.setUTCHours(0, 0, 0, 0);
+
+    const [totalRes, todayRes, waRes, pathsRes] = await Promise.all([
+      admin
+        .from("analytics_events")
+        .select("id", { count: "exact", head: true })
+        .eq("event_type", "pageview"),
+      admin
+        .from("analytics_events")
+        .select("id", { count: "exact", head: true })
+        .eq("event_type", "pageview")
+        .gte("created_at", startOfToday.toISOString()),
+      admin
+        .from("analytics_events")
+        .select("id", { count: "exact", head: true })
+        .eq("event_type", "whatsapp_click"),
+      admin
+        .from("analytics_events")
+        .select("path")
+        .eq("event_type", "pageview")
+        .order("created_at", { ascending: false })
+        .limit(1000),
     ]);
 
+    const counts = new Map<string, number>();
+    for (const row of pathsRes.data ?? []) {
+      const p = String(row.path || "/");
+      counts.set(p, (counts.get(p) ?? 0) + 1);
+    }
+
+    const topPages = Array.from(counts.entries())
+      .map(([path, views]) => ({ path, views }))
+      .sort((a, b) => b.views - a.views)
+      .slice(0, 6);
+
     return {
-      totalPageviews: Number(totals[0]?.cnt ?? 0),
-      todayPageviews: Number(today[0]?.cnt ?? 0),
-      whatsappClicks: Number(wa[0]?.cnt ?? 0),
-      topPages: topRows.map((row) => ({
-        path: String(row.path),
-        views: Number(row.views ?? 0),
-      })),
+      totalPageviews: totalRes.count ?? 0,
+      todayPageviews: todayRes.count ?? 0,
+      whatsappClicks: waRes.count ?? 0,
+      topPages,
     };
   } catch (err) {
-    console.error("MySQL getAnalyticsSummary error:", err);
+    console.error("Supabase getAnalyticsSummary error:", err);
     return {
       totalPageviews: 0,
       todayPageviews: 0,
@@ -1113,42 +1097,61 @@ export async function getAnalyticsSummary(): Promise<AnalyticsSummary> {
 }
 
 export async function clearAnalyticsEvents(): Promise<void> {
+  const admin = createSupabaseAdminClient();
+  if (!admin) return;
+
   try {
-    await ensureDbSchema();
-    const pool = getDbPool();
-    await pool.query("TRUNCATE TABLE analytics_events");
+    await admin.from("analytics_events").delete().gt("id", 0);
     await appendActivity({
       action: "Cleared",
       section: "Analytics",
       detail: "Reset visitor pageview and WhatsApp click counters",
     });
   } catch (err) {
-    console.error("MySQL clearAnalyticsEvents error:", err);
+    console.error("Supabase clearAnalyticsEvents error:", err);
   }
 }
 
 export async function getStorageDiagnostics() {
-  const cfg = getDbConfig();
-  try {
-    await ensureSeededInDb();
-    const pool = getDbPool();
-    await pool.query("SELECT 1");
-    return {
-      diskWritable: true,
-      storageBackend: "mysql" as const,
-      dbHost: cfg.host,
-      dbPort: cfg.port,
-      dbName: cfg.database,
-      dbConnected: true,
-    };
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Database connection failed";
+  const cfg = getSupabaseConfig();
+  const host = cfg.url ? new URL(cfg.url).hostname : "unconfigured";
+  const admin = createSupabaseAdminClient();
+
+  if (!admin) {
     return {
       diskWritable: false,
       storageBackend: "memory" as const,
-      dbHost: cfg.host,
-      dbPort: cfg.port,
-      dbName: cfg.database,
+      dbHost: host,
+      dbPort: 443,
+      dbName: "postgres",
+      dbConnected: false,
+      dbError: "Missing NEXT_PUBLIC_SUPABASE_URL or SUPABASE_SERVICE_ROLE_KEY",
+    };
+  }
+
+  try {
+    await ensureSeededInSupabase();
+    const { error } = await admin
+      .from("site_profile")
+      .select("id", { count: "exact", head: true });
+    if (error) throw error;
+
+    return {
+      diskWritable: true,
+      storageBackend: "supabase" as const,
+      dbHost: host,
+      dbPort: 443,
+      dbName: "postgres",
+      dbConnected: true,
+    };
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Supabase connection failed";
+    return {
+      diskWritable: false,
+      storageBackend: "memory" as const,
+      dbHost: host,
+      dbPort: 443,
+      dbName: "postgres",
       dbConnected: false,
       dbError: message,
     };

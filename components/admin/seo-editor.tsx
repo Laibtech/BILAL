@@ -139,7 +139,7 @@ export function SeoEditor({
             Search Engine Optimization (SEO)
           </h3>
           <p className="admin-topbar-sub">
-            Manage metadata, OpenGraph cards, sitemap, robots.txt, and search verification in MySQL
+            Manage metadata, OpenGraph cards, sitemap, robots.txt, and search verification in Supabase
           </p>
         </div>
         <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>

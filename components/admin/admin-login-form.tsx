@@ -5,7 +5,13 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { ArrowLeft, Eye, EyeOff, Lock } from "lucide-react";
 
-export function AdminLoginForm({ nextPath }: { nextPath: string }) {
+export function AdminLoginForm({
+  nextPath,
+  supabaseConfigured = true,
+}: {
+  nextPath: string;
+  supabaseConfigured?: boolean;
+}) {
   const router = useRouter();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -50,6 +56,14 @@ export function AdminLoginForm({ nextPath }: { nextPath: string }) {
             Sign in with your administrator credentials to manage inquiries, analytics, and portfolio data in MySQL.
           </p>
         </div>
+
+        {!supabaseConfigured && (
+          <div className="admin-alert admin-alert-warn" role="status">
+            Supabase is not configured yet. Add <code>NEXT_PUBLIC_SUPABASE_URL</code>,{" "}
+            <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>, and <code>SUPABASE_SERVICE_ROLE_KEY</code>{" "}
+            to <code>.env.local</code> or Vercel Environment Variables.
+          </div>
+        )}
 
         {error && (
           <div className="admin-alert admin-alert-error" role="alert">

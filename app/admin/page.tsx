@@ -32,7 +32,11 @@ export default async function AdminPage() {
       initialActivity={activity}
       initialAnalytics={analytics}
       diskWritable={diagnostics.diskWritable}
-      dbLabel={`MySQL · ${diagnostics.dbName} (${diagnostics.dbHost}:${diagnostics.dbPort})`}
+      dbLabel={
+        diagnostics.dbConnected
+          ? `Supabase · ${diagnostics.dbHost}`
+          : "Supabase (Check Env)"
+      }
       dbConnected={diagnostics.dbConnected}
       adminEmail={session.email}
     />

@@ -254,7 +254,7 @@ export function MediaTab({
             {uploading ? "Uploading image..." : "Drop an image here or click to upload"}
           </strong>
           <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-            Supports PNG, JPG, JPEG, WEBP (max 5MB) · Saved to <code>/public/uploads</code>
+            Supports PNG, JPG, JPEG, WEBP (max 5MB) · Stored in Supabase Storage bucket <code>portfolio-media</code>
           </span>
         </div>
         <input

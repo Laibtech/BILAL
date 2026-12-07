@@ -956,7 +956,7 @@ export function SettingsEditor({
       }
       setCurrentPassword("");
       setNewPassword("");
-      onNotify?.(json.message || "Password updated in MySQL.");
+      onNotify?.(json.message || "Password updated in Supabase Auth.");
     } finally {
       setUpdatingPassword(false);
     }
@@ -1108,7 +1108,7 @@ export function SettingsEditor({
         <div className="admin-section-head">
           <h3>
             <KeyRound size={15} style={{ display: "inline", marginRight: "8px", verticalAlign: "-2px" }} />
-            Admin Password Security (MySQL)
+            Admin Password Security (Supabase Auth)
           </h3>
         </div>
         <div className="admin-form-grid">

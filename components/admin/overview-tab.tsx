@@ -135,7 +135,7 @@ export function OverviewTab({
             <div>
               <h3>Recent Project Inquiries</h3>
               <p className="admin-topbar-sub">
-                Real submissions captured from Contact Form &amp; manual entries in MySQL
+                Real submissions captured from Contact Form &amp; manual entries in Supabase
               </p>
             </div>
             <button
@@ -176,7 +176,7 @@ export function OverviewTab({
             ))}
             {inquiries.length === 0 && (
               <div className="admin-list-item" style={{ color: "var(--text-secondary)" }}>
-                No real client inquiries recorded yet. When a visitor submits the Contact form (or you log a lead), it will appear here from MySQL.
+                No real client inquiries recorded yet. When a visitor submits the Contact form (or you log a lead), it will appear here from Supabase.
               </div>
             )}
           </div>
@@ -359,7 +359,7 @@ export function OverviewTab({
               <span>
                 <strong style={{ display: "block", fontSize: "13.5px" }}>Log Client Lead</strong>
                 <span style={{ fontSize: "12px", color: "var(--text-secondary)" }}>
-                  Record a real WhatsApp or LinkedIn inquiry in MySQL
+                  Record a real WhatsApp or LinkedIn inquiry in Supabase
                 </span>
               </span>
               <MessageSquarePlus size={16} color="#cbb99a" />
@@ -368,7 +368,7 @@ export function OverviewTab({
             <div className="admin-list-item" style={{ display: "flex", alignItems: "center", gap: "10px", fontSize: "12.5px", color: "var(--success)" }}>
               <CheckCircle2 size={16} />
               <span>
-                All portfolio pages, Resume CV, and Contact details read directly from MySQL.
+                All portfolio pages, Resume CV, and Contact details read directly from Supabase PostgreSQL.
               </span>
             </div>
           </div>

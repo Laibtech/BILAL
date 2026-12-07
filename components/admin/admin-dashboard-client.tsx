@@ -390,8 +390,8 @@ export function AdminDashboardClient({
                 style={dbConnected === false ? { background: "#f6a6a9" } : undefined}
               />
               {dbConnected === false
-                ? "MySQL Disconnected (Memory)"
-                : dbLabel || (diskWritable ? "MySQL Connected" : "Memory Fallback")}
+                ? "Supabase Disconnected (Defaults)"
+                : dbLabel || (diskWritable ? "Supabase Connected" : "Memory Fallback")}
             </span>
             <button
               type="button"
@@ -407,7 +407,7 @@ export function AdminDashboardClient({
         <main className="admin-content">
           {!diskWritable && (
             <div className="admin-alert admin-alert-warn" style={{ marginBottom: 0 }}>
-              Could not reach MySQL ({dbLabel || "127.0.0.1:3307/bilal"}). Check that MySQL is running; temporary edits are kept in memory until reconnected.
+              Supabase credentials are missing or unreachable ({dbLabel || "Supabase PostgreSQL"}). Add <code>NEXT_PUBLIC_SUPABASE_URL</code>, <code>NEXT_PUBLIC_SUPABASE_ANON_KEY</code>, and <code>SUPABASE_SERVICE_ROLE_KEY</code> in <code>.env.local</code> or Vercel Environment Variables.
             </div>
           )}
 

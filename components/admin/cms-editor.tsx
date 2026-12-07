@@ -123,7 +123,7 @@ export function CmsEditor({
         <div>
           <h3 style={{ margin: 0, fontSize: "16px" }}>Full-Site Content Manager (CMS)</h3>
           <p className="admin-topbar-sub">
-            Edit every headline, paragraph, badge, stat, spotlight, process step, and portrait live in MySQL
+            Edit every headline, paragraph, badge, stat, spotlight, process step, and portrait live in Supabase
           </p>
         </div>
         <button

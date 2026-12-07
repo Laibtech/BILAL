@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/admin-session";
-import { updateAdminPassword } from "@/lib/admin-users";
 import { appendActivity } from "@/lib/portfolio-store";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export async function POST(request: Request) {
   const session = await getAdminSession();
@@ -39,20 +39,45 @@ export async function POST(request: Request) {
     );
   }
 
-  const result = await updateAdminPassword(
-    session.email,
-    currentPassword,
-    newPassword,
-  );
-  if (!result.ok) {
-    return NextResponse.json({ message: result.message }, { status: 400 });
+  const supabase = await createSupabaseServerClient();
+  if (!supabase) {
+    return NextResponse.json(
+      { message: "Supabase client is not configured." },
+      { status: 503 },
+    );
+  }
+
+  const { error: verifyErr } = await supabase.auth.signInWithPassword({
+    email: session.email,
+    password: currentPassword,
+  });
+
+  if (verifyErr) {
+    return NextResponse.json(
+      { message: "Current password is incorrect." },
+      { status: 400 },
+    );
+  }
+
+  const { error: updateErr } = await supabase.auth.updateUser({
+    password: newPassword,
+  });
+
+  if (updateErr) {
+    return NextResponse.json(
+      { message: updateErr.message || "Could not update password." },
+      { status: 400 },
+    );
   }
 
   await appendActivity({
     action: "Security",
     section: "Admin Account",
-    detail: `Updated password for ${session.email}`,
+    detail: `Updated Supabase Auth password for ${session.email}`,
   });
 
-  return NextResponse.json({ ok: true, message: result.message });
+  return NextResponse.json({
+    ok: true,
+    message: "Admin password updated in Supabase Auth.",
+  });
 }

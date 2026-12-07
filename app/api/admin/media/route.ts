@@ -4,8 +4,16 @@ import path from "node:path";
 import { NextResponse } from "next/server";
 import { getAdminSession } from "@/lib/admin-session";
 import { appendActivity } from "@/lib/portfolio-store";
+import { createSupabaseAdminClient } from "@/lib/supabase/admin";
 
+const STORAGE_BUCKET = "portfolio-media";
 const ALLOWED_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".webp"]);
+const MIME_BY_EXT: Record<string, string> = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+};
 const MAX_UPLOAD_BYTES = 5 * 1024 * 1024; // 5MB
 
 export interface MediaAssetItem {
@@ -16,11 +24,8 @@ export interface MediaAssetItem {
   updatedAt: string;
 }
 
-async function listImagesInDir(
-  dirPath: string,
-  urlPrefix: string,
-  source: "upload" | "builtin",
-): Promise<MediaAssetItem[]> {
+async function listBuiltinImages(): Promise<MediaAssetItem[]> {
+  const dirPath = path.join(process.cwd(), "public", "images");
   try {
     const entries = await fs.readdir(dirPath, { withFileTypes: true });
     const files = entries
@@ -33,8 +38,8 @@ async function listImagesInDir(
         const stat = await fs.stat(path.join(dirPath, name));
         return {
           name,
-          url: `${urlPrefix}/${name}`,
-          source,
+          url: `/images/${name}`,
+          source: "builtin" as const,
           sizeBytes: stat.size,
           updatedAt: stat.mtime.toISOString(),
         };
@@ -49,16 +54,53 @@ async function listImagesInDir(
   }
 }
 
+async function listSupabaseMedia(): Promise<MediaAssetItem[]> {
+  const admin = createSupabaseAdminClient();
+  if (!admin) return [];
+
+  try {
+    const { data, error } = await admin.storage.from(STORAGE_BUCKET).list("", {
+      limit: 100,
+      sortBy: { column: "created_at", order: "desc" },
+    });
+    if (error || !data) return [];
+
+    return data
+      .filter(
+        (obj) =>
+          obj.name &&
+          obj.name !== ".emptyFolderPlaceholder" &&
+          ALLOWED_EXTENSIONS.has(path.extname(obj.name).toLowerCase()),
+      )
+      .map((obj) => {
+        const { data: pub } = admin.storage
+          .from(STORAGE_BUCKET)
+          .getPublicUrl(obj.name);
+        const metaSize = Number(
+          (obj.metadata as { size?: number } | null)?.size ?? 0,
+        );
+        return {
+          name: obj.name,
+          url: pub.publicUrl,
+          source: "upload" as const,
+          sizeBytes: metaSize,
+          updatedAt: obj.updated_at || obj.created_at || new Date().toISOString(),
+        };
+      });
+  } catch {
+    return [];
+  }
+}
+
 export async function GET() {
   const session = await getAdminSession();
   if (!session) {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }
 
-  const publicDir = path.join(process.cwd(), "public");
   const [uploads, builtin] = await Promise.all([
-    listImagesInDir(path.join(publicDir, "uploads"), "/uploads", "upload"),
-    listImagesInDir(path.join(publicDir, "images"), "/images", "builtin"),
+    listSupabaseMedia(),
+    listBuiltinImages(),
   ]);
 
   return NextResponse.json({
@@ -70,6 +112,17 @@ export async function POST(request: Request) {
   const session = await getAdminSession();
   if (!session) {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
+  }
+
+  const admin = createSupabaseAdminClient();
+  if (!admin) {
+    return NextResponse.json(
+      {
+        message:
+          "Supabase Storage is not configured. Set NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY.",
+      },
+      { status: 503 },
+    );
   }
 
   let formData: FormData;
@@ -107,24 +160,32 @@ export async function POST(request: Request) {
       .replace(/^-+|-+$/g, "")
       .slice(0, 40) || "image";
   const fileName = `${safeBase}-${crypto.randomUUID().slice(0, 6)}${ext}`;
-  const uploadsDir = path.join(process.cwd(), "public", "uploads");
+  const contentType = MIME_BY_EXT[ext] || "application/octet-stream";
 
-  try {
-    await fs.mkdir(uploadsDir, { recursive: true });
-    const arrayBuffer = await file.arrayBuffer();
-    await fs.writeFile(path.join(uploadsDir, fileName), Buffer.from(arrayBuffer));
-  } catch {
+  const arrayBuffer = await file.arrayBuffer();
+  const { error: uploadErr } = await admin.storage
+    .from(STORAGE_BUCKET)
+    .upload(fileName, Buffer.from(arrayBuffer), {
+      contentType,
+      upsert: false,
+    });
+
+  if (uploadErr) {
     return NextResponse.json(
-      { message: "Could not write uploaded image to disk." },
+      { message: uploadErr.message || "Supabase Storage upload failed." },
       { status: 500 },
     );
   }
 
-  const url = `/uploads/${fileName}`;
+  const { data: pub } = admin.storage
+    .from(STORAGE_BUCKET)
+    .getPublicUrl(fileName);
+  const url = pub.publicUrl;
+
   await appendActivity({
     action: "Uploaded",
     section: "Media Library",
-    detail: `Uploaded ${fileName}`,
+    detail: `Uploaded ${fileName} to Supabase Storage`,
   });
 
   const item: MediaAssetItem = {
@@ -144,6 +205,14 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ message: "Unauthorized" }, { status: 401 });
   }
 
+  const admin = createSupabaseAdminClient();
+  if (!admin) {
+    return NextResponse.json(
+      { message: "Supabase Storage is not configured." },
+      { status: 503 },
+    );
+  }
+
   const { searchParams } = new URL(request.url);
   const rawName = searchParams.get("name")?.trim() || "";
   const safeName = path.basename(rawName);
@@ -151,20 +220,18 @@ export async function DELETE(request: Request) {
     return NextResponse.json({ message: "Invalid file name." }, { status: 400 });
   }
 
-  const targetPath = path.join(process.cwd(), "public", "uploads", safeName);
-  try {
-    await fs.unlink(targetPath);
-  } catch {
+  const { error } = await admin.storage.from(STORAGE_BUCKET).remove([safeName]);
+  if (error) {
     return NextResponse.json(
-      { message: "Uploaded file not found or cannot be deleted." },
-      { status: 404 },
+      { message: error.message || "Could not delete file from Supabase Storage." },
+      { status: 500 },
     );
   }
 
   await appendActivity({
     action: "Deleted",
     section: "Media Library",
-    detail: `Removed uploaded file ${safeName}`,
+    detail: `Removed ${safeName} from Supabase Storage`,
   });
 
   return NextResponse.json({ ok: true });

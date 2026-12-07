@@ -1,11 +1,6 @@
 import { NextResponse } from "next/server";
-import {
-  ADMIN_SESSION_COOKIE,
-  createSessionToken,
-  getSessionCookieOptions,
-  isHttpsRequest,
-} from "@/lib/admin-auth";
-import { authenticateAdmin } from "@/lib/admin-users";
+import { getSupabaseConfig, isAdminUser } from "@/lib/supabase/config";
+import { createSupabaseServerClient } from "@/lib/supabase/server";
 
 export async function POST(request: Request) {
   let body: unknown;
@@ -30,23 +25,45 @@ export async function POST(request: Request) {
     );
   }
 
-  const user = await authenticateAdmin(emailStr, passwordStr);
-  if (!user) {
+  const supabase = await createSupabaseServerClient();
+  if (!supabase || !getSupabaseConfig().isConfigured) {
     return NextResponse.json(
-      { message: "Invalid admin credentials. Please check and try again." },
+      {
+        message:
+          "Supabase environment variables are not configured yet. Add NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY.",
+      },
+      { status: 503 },
+    );
+  }
+
+  const { data, error } = await supabase.auth.signInWithPassword({
+    email: emailStr,
+    password: passwordStr,
+  });
+
+  if (error || !data.user) {
+    return NextResponse.json(
+      { message: error?.message || "Invalid admin credentials." },
       { status: 401 },
     );
   }
 
-  const token = createSessionToken(user.email);
-  const response = NextResponse.json({
+  if (!isAdminUser(data.user)) {
+    await supabase.auth.signOut();
+    return NextResponse.json(
+      { message: "This account does not have admin permissions." },
+      { status: 403 },
+    );
+  }
+
+  return NextResponse.json({
     ok: true,
-    user,
+    user: {
+      email: data.user.email,
+      name:
+        (typeof data.user.user_metadata?.name === "string" &&
+          data.user.user_metadata.name) ||
+        "Abdul Rauf Bilal",
+    },
   });
-  response.cookies.set(
-    ADMIN_SESSION_COOKIE,
-    token,
-    getSessionCookieOptions(undefined, isHttpsRequest(request)),
-  );
-  return response;
 }
